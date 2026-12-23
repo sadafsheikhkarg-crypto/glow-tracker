@@ -1,0 +1,11 @@
+.venv
+.venv.nosync/
+models
+models.nosync/
+tests/output/
+output/
+logs/
+dist/
+__pycache__/
+*.part
+luts/*.cube
