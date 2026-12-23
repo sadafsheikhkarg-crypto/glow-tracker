@@ -36,6 +36,9 @@ FILES = {
     "face_landmarker.task": (
         f"{MP}/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
         3758596, MODELS),
+    "yunet.onnx": (
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+        "face_detection_yunet/face_detection_yunet_2023mar.onnx", 232589, MODELS),
     "pose_landmarker.task": (
         f"{MP}/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
         9398198, MODELS),

@@ -118,6 +118,14 @@ def faces_group():
     pair = np.hstack([laugh, studio])
     two = Analysis(pair)
     check("two faces found in a group photo", len(two.faces) == 2)
+    # Full-body framing: faces are only a few percent of the picture.
+    far = np.full((2400, 1600, 3), .8, np.float32)
+    for im, x in ((laugh, 350), (studio, 800)):
+        far[500:850, x:x + 350] = common.resize(im, 350, 350)
+    distant = Analysis(far)
+    check("small, distant faces are found", len(distant.faces) == 2, len(distant.faces))
+    out = render(far, distant, state(radiance=100))
+    check("skin sliders work on distant faces", all(np.abs(out - far)[500:850, x:x + 350].max() > .05 for x in (350, 800)))
     out = render(pair, two, state(faces={"1": {"mk_lipstick": 100}}))
     d = np.abs(out - pair).max(2)
     check("individual edit touches only face 2", d[:, :w].max() < .004 and d[:, w:].max() > .05,

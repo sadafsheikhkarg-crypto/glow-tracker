@@ -53,7 +53,7 @@ def blemish_masks(p):
         return z, z
     unit = lambda x: (x - np.median(x[inside])) / (1.48 * np.median(np.abs(x[inside] - np.median(x[inside]))) + .35)
     r, d, b = unit(red), unit(dark), unit(brown)
-    acne = _components(np.maximum.reduce([r, .55 * r + .55 * d, .75 * d]), skin, fw, 3.0)
+    acne = _components(np.maximum.reduce([r, .6 * r + .6 * d, .85 * d]), skin, fw, 2.1)
     freckle = _components(.6 * d + .6 * b, skin, fw, 2.4, hi=.035)
     grow = lambda m: cv2.dilate(m, cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE, (2 * max(1, round(.008 * fw)) + 1,) * 2))

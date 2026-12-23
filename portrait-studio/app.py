@@ -22,6 +22,7 @@ from modules.pipeline import render
 
 PROXY = 1200
 ALL = "All faces"
+WHOLE, CLOSE = "Whole photo", "Face close-up"
 REGIONS = ["Face", "Eyes/Teeth", "Hair Edge", "Full Frame"]
 DEFAULT_OUT = str(Path.home() / "Pictures" / "Portrait Studio")
 KEYS = [p.key for p in PARAMS]
@@ -34,6 +35,8 @@ class Studio:
         self.path = self.meta = self.full = self.proxy = self.analysis = None
         self.state, self.cache = new_state(), {}
         self.full_key = self.full_out = None
+        self.zoom = None                    # index of the face shown close up, or None
+        self.view = None                    # (enlarged working copy, crop) for that face
         self.watch, self.stop, self.keepers = None, threading.Event(), []
         self.lock = threading.RLock()
 
@@ -45,14 +48,28 @@ class Studio:
                 self.state = {**self.state, "faces": {}, "source": path}
             self.path, self.meta, self.full = path, meta, img
             self.proxy, self.analysis, self.cache = fit(img, PROXY), Analysis(img), {}
-            self.full_key = self.full_out = None
+            self.full_key = self.full_out = self.zoom = self.view = None
+
+    def set_zoom(self, index):
+        """Close-ups work on a copy in which the face is about 420 px wide, at most native size."""
+        with self.lock:
+            if self.path is None or index == self.zoom:
+                return
+            self.zoom, self.view, self.cache = index, None, {}
+            if index is not None:
+                f, (h, w) = self.analysis.faces[index], self.full.shape[:2]
+                k = min(1, max(PROXY / max(h, w), 420 / (f.fw * w)), 3600 / max(h, w))
+                img = fit(self.full, k * max(h, w))
+                x0, y0, x1, y1 = f.roi(img.shape)
+                self.view = img, np.s_[y0:y1, x0:x1]
 
     def preview(self):
         if self.path is None:
             return None
         with self.lock:
-            out = render(self.proxy, self.analysis, self.state, self.cache)
-            return display(self.proxy, self.meta), display(out, self.meta)
+            img, box = self.view or (self.proxy, np.s_[:, :])
+            out = render(img, self.analysis, self.state, self.cache)
+            return display(np.ascontiguousarray(img[box]), self.meta), display(np.ascontiguousarray(out[box]), self.meta)
 
     def rendered(self):
         """Native-resolution result, exactly as exported; kept until an edit changes."""
@@ -97,20 +114,21 @@ def info():
         return "No photo open."
     h, w = S.full.shape[:2]
     n = len(S.analysis.faces)
-    return f"**{Path(S.path).name}** · {w}×{h} px · {n} face{'' if n == 1 else 's'}"
+    text = f"**{Path(S.path).name}** · {w}×{h} px · {n} face{'' if n == 1 else 's'}"
+    return text if n else text + " · ⚠️ No face found: skin, makeup, eye and face-shape sliders have no effect"
 
 
 def refresh():
     """Everything that depends on the open photo."""
     faces = [ALL] + [f"Face {i + 1}" for i in range(len(S.analysis.faces))]
     before = display(S.proxy, S.meta)
-    return [S.preview(), info(), gr.update(choices=faces, value=ALL), before, None] + control_values(ALL)
+    return [S.preview(), info(), gr.update(choices=faces, value=ALL), before, None, WHOLE] + control_values(ALL)
 
 
 @user_error
 def open_photo(path):
     if not path:
-        return [gr.skip()] * (5 + len(KEYS))
+        return [gr.skip()] * (6 + len(KEYS))
     path = Path(str(path).strip()).expanduser()
     if path.suffix.lower() not in EXTENSIONS:
         raise gr.Error(f"{path.suffix or 'This file type'} is not supported.")
@@ -127,6 +145,14 @@ def pick(kind):
     return r.stdout.strip()
 
 
+def warn_no_face(vals):
+    """Say once per photo why face sliders do nothing."""
+    if S.path and not S.analysis.faces and "warned" not in S.cache:
+        if any(BY_KEY[k].scope == F and BY_KEY[k].kind == "slider" and v for k, v in vals.items()):
+            S.cache["warned"] = True
+            gr.Warning("No face was found in this photo, so this slider has no effect.")
+
+
 @user_error
 def edit(face, *values):
     vals = clean(dict(zip(KEYS, [v if v is not None else "" for v in values])))
@@ -139,6 +165,21 @@ def edit(face, *values):
             S.state["faces"][str(int(face.split()[-1]) - 1)] = {
                 k: v for k, v in vals.items() if BY_KEY[k].scope == F and v != base[k]}
             S.state["source"] = S.path
+    warn_no_face(vals)
+    return S.preview()
+
+
+def change_view(zoom, face):
+    """Close-up of the selected face, or of the largest one while all faces are selected."""
+    if S.path is None:
+        return gr.skip()
+    faces = S.analysis.faces
+    if zoom == CLOSE and not faces:
+        raise gr.Error("No face was found in this photo.")
+    index = None
+    if zoom == CLOSE:
+        index = max(range(len(faces)), key=lambda i: faces[i].fw) if face == ALL else int(face.split()[-1]) - 1
+    S.set_zoom(index)
     return S.preview()
 
 
@@ -279,7 +320,7 @@ def toggle_watch(on, folder, outdir):
 
 
 def watch_tick(outdir, fmt, quality, log):
-    idle = [gr.skip()] * (6 + len(KEYS))
+    idle = [gr.skip()] * (7 + len(KEYS))
     if S.watch is None:
         return idle
     new = S.watch.ready()
@@ -340,8 +381,10 @@ def build():
                             open_btn = gr.Button("Open photo…", variant="primary", size="md")
                             path_box = gr.Textbox(show_label=False, placeholder="…or paste a file path and press Return",
                                                   scale=3, container=False)
-                        view = gr.ImageSlider(label="Before / After", type="numpy", height="62vh", format="jpeg",
-                                              interactive=False, slider_position=50)
+                        zoom = gr.Radio([WHOLE, CLOSE], value=WHOLE, show_label=False, container=False)
+                        view = gr.ImageSlider(label="Before / After", type="numpy", height="57vh", format="jpeg",
+                                              interactive=False, slider_position=8)
+                        gr.Markdown("◀ **Before** is left of the divider, **After** is right of it. Drag the divider to compare.")
                         with gr.Row():
                             outdir = gr.Textbox(DEFAULT_OUT, label="Export folder", scale=3)
                             fmt = gr.Dropdown(list(batch.FORMATS), value="JPEG", label="Format")
@@ -416,14 +459,15 @@ def build():
                 timer = gr.Timer(2, active=False)
 
         controls = [comps[k] for k in KEYS]
-        everything = [view, status, face, editor, export_msg] + controls
+        everything = [view, status, face, editor, export_msg, zoom] + controls
         one = dict(concurrency_id="render", concurrency_limit=1)
         open_btn.click(lambda: pick("file"), None, path_box).then(open_photo, path_box, everything, **one)
         path_box.submit(open_photo, path_box, everything, **one)
         for k, c in comps.items():
             event = c.change if BY_KEY[k].kind == "file" else c.input
-            event(edit, [face] + controls, view, trigger_mode="always_last", show_progress="hidden", **one)
-        face.input(control_values, face, controls)
+            event(edit, [face] + controls, view, trigger_mode="always_last", show_progress="minimal", **one)
+        face.input(control_values, face, controls).then(change_view, [zoom, face], view, **one)
+        zoom.input(change_view, [zoom, face], view, **one)
         reset_btn.click(reset, face, [view] + controls, **one)
         save_btn.click(preset_save, preset_name, presets)
         load_btn.click(preset_load, presets, [view, face] + controls, **one)

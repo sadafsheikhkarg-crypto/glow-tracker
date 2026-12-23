@@ -245,19 +245,35 @@ IRIS = [(468, [469, 470, 471, 472], EYE_L), (473, [474, 475, 476, 477], EYE_R)]
 NOSTRIL_L, NOSTRIL_R = 242, 462
 
 
-def _detect_faces(img8):
-    """Whole frame plus overlapping tiles, so small faces in group shots are found."""
+def _face_boxes(img8):
+    """YuNet boxes (x, y, w, h) in pixels: finds distant and turned faces MediaPipe misses."""
     h, w = img8.shape[:2]
-    tiles = [(0, 0, w, h)]
-    if min(h, w) >= 500:
-        tw, th = int(w * .6), int(h * .6)
-        tiles += [(x, y, tw, th) for x in (0, w - tw) for y in (0, h - th)]
+    with _lock:
+        net = cv2.FaceDetectorYN.create(str(model_path("yunet.onnx")), "", (w, h), .7, .3, 200)
+        found = net.detect(cv2.cvtColor(img8, cv2.COLOR_RGB2BGR))[1]
+    return [] if found is None else [f[:4] for f in found]
+
+
+def _detect_faces(img8):
+    """Locate faces, then place landmarks on an enlarged crop of each one."""
+    h, w = img8.shape[:2]
+    tiles = []
+    for x, y, bw, bh in _face_boxes(img8):
+        if max(bw, bh) < 16:
+            continue
+        r = 1.1 * max(bw, bh)
+        x0, y0 = max(0, int(x + bw / 2 - r)), max(0, int(y + bh / 2 - r))
+        tiles.append((x0, y0, min(w, int(x + bw / 2 + r)) - x0, min(h, int(y + bh / 2 + r)) - y0))
     found = []
-    for x, y, tw, th in tiles:
-        for lm in _task("face", img8[y:y + th, x:x + tw]).face_landmarks:
+    for x, y, tw, th in tiles + [(0, 0, w, h)]:         # the full frame catches extreme close-ups
+        crop = img8[y:y + th, x:x + tw]
+        if max(tw, th) < 512:
+            k = 512 / max(tw, th)
+            crop = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+        for lm in _task("face", crop).face_landmarks:
             p = np.float32([((q.x * tw + x) / w, (q.y * th + y) / h) for q in lm])
             c, size = p.mean(0), np.ptp(p, axis=0)
-            if p.min() < -.05 or p.max() > 1.05:
+            if c.min() < 0 or c.max() > 1:
                 continue
             if all(np.any(np.abs(c - o.mean(0)) > .5 * np.maximum(size, np.ptp(o, axis=0))) for o in found):
                 found.append(p)

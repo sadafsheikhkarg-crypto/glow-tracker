@@ -97,7 +97,7 @@ export PYTHONUNBUFFERED=1
 print "--- $(date) $(uname -m)" > "$LOG"
 .venv/bin/python desktop_launcher.py "$@" >> "$LOG" 2>&1
 code=$?
-(( code == 0 )) || fail "Details are in logs/app_launch.log."
+(( code == 0 || code == 143 )) || fail "Details are in logs/app_launch.log."
 """)
     exe.chmod(0o755)
     subprocess.run(["xattr", "-cr", str(app)], check=False)
